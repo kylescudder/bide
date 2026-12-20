@@ -142,5 +142,35 @@ container:
 docker run --rm -v "$PWD":/src -w /src -e CARGO_TARGET_DIR=/tmp/target rust:1 bash scripts/check-tests.sh
 ```
 
-These tests do not run the real `notify-send`, sound playback, rofi, Waybar,
-systemd timers, or a real suspend or reboot.
+### Desktop integration
+
+`tests/desktop/run.sh target/debug/bide` runs bide against a real Linux
+session, and the **Desktop integration** CI job runs it on every pull request:
+
+- **Notifications:** with no config, bide's built-in `notify-send` delivers
+  over D-Bus to a small stand-in notification daemon
+  (`tests/desktop/notification_server.py`), and `paplay` plays the
+  completion sound into a PulseAudio null sink. The checks cover exactly one
+  critical, persistent notification, and a warning without a retry when no
+  daemon is running.
+- **Rofi:** the real `rofi` binary runs bide's script mode on a virtual X
+  display (Xvfb), driven by `xdotool`. It creates, pauses and cancels a timer
+  and rejects an invalid duration.
+- **systemd:** `bide.service` and `bide.timer` are installed as user units,
+  verified with `systemd-analyze`, enabled, and must complete a due timer and
+  notify once with no other command running.
+
+The script installs into the real `$HOME`, so run it on a disposable machine
+or container. It fails unless all 14 checks run.
+
+### Not covered
+
+- **Waybar rendering:** this needs a Wayland compositor. Only the JSON
+  contract is tested.
+- **`canberra-gtk-play`:** only the `paplay` fallback in the default sound
+  command runs.
+- **Real suspend and resume, and a real reboot:** reboot recovery is
+  simulated by rewriting the persisted `boot_id`.
+- **Wall-clock jumps on a live system:** these are unit-tested with a fake
+  clock.
+- **aarch64:** builds only in the release workflow.

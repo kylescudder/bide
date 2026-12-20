@@ -118,6 +118,16 @@ fn rofi_creates_a_timer_through_the_menu() {
     );
     assert!(ask.contains("\0prompt\x1fNew timer\n"), "{ask:?}");
     assert!(ask.contains("\0no-custom\x1ffalse\n"), "{ask:?}");
+    // rofi closes a script menu that has no rows, so a prompt shows a hint row
+    // and selects nothing, letting Enter submit what was typed.
+    assert!(
+        ask.contains("\0new-selection\x1f-1\n"),
+        "Enter submits typed text: {ask:?}"
+    );
+    assert!(
+        ask.contains("Type your response above, then press Enter\0nonselectable\x1ftrue\n"),
+        "a prompt keeps one row so rofi stays open: {ask:?}"
+    );
     assert!(ask.contains("\0data\x1ftimer_duration\n"), "{ask:?}");
 
     let stderr = rofi_fails(

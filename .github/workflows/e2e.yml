@@ -22,3 +22,28 @@ jobs:
           name: test-output
           path: target/test-output.txt
           if-no-files-found: ignore
+  desktop:
+    name: Desktop integration
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - name: Install the desktop programs bide drives
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libnotify-bin pulseaudio \
+            pulseaudio-utils sound-theme-freedesktop python3-dbus python3-gi rofi xvfb \
+            xdotool x11-utils dbus-daemon libglib2.0-bin
+      - run: cargo build --locked
+      - name: Run notifications, rofi and the systemd timer for real
+        run: bash tests/desktop/run.sh target/debug/bide
+      - name: Upload desktop logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-logs
+          path: target/desktop
+          if-no-files-found: ignore
