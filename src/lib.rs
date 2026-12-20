@@ -479,4 +479,125 @@ mod tests {
         };
         assert_eq!(remaining(&item, &rebooted), 0);
     }
+    #[test]
+    fn duration_forms_and_overflow() {
+        assert_eq!(parse_duration(" 1H 2M 3S ").unwrap(), 3723);
+        assert_eq!(parse_duration("90s5m").unwrap(), 390);
+        assert!(parse_duration("0s").is_err());
+        assert!(parse_duration("10").is_err());
+        assert!(parse_duration("5 m").is_err());
+        assert!(parse_duration("-5m").is_err());
+        let err = parse_duration("99999999999999999h").unwrap_err();
+        assert!(err.to_string().contains("too large"), "{err}");
+    }
+    #[test]
+    fn same_boot_timers_count_down_on_the_boot_clock() {
+        let now = Utc::now();
+        let start = C {
+            now,
+            boot: 1_000,
+            id: "a".into(),
+        };
+        let mut s = State::default();
+        let item = add_timer(&mut s, 60, "".into(), &start);
+        // The wall clock jumped back an hour but 20s of boot time passed.
+        let later = C {
+            now: now - Duration::hours(1),
+            boot: 1_020,
+            id: "a".into(),
+        };
+        assert_eq!(remaining(&item, &later), 40);
+        let much_later = C {
+            now,
+            boot: 9_000,
+            id: "a".into(),
+        };
+        assert_eq!(remaining(&item, &much_later), 0, "never negative");
+    }
+    #[test]
+    fn paused_timers_neither_count_down_nor_expire() {
+        let c = C {
+            now: Utc::now(),
+            boot: 100,
+            id: "a".into(),
+        };
+        let mut s = State::default();
+        add_timer(&mut s, 30, "".into(), &c);
+        s.items[0].status = Status::Paused;
+        s.items[0].remaining_seconds = Some(12);
+        let later = C {
+            now: c.now + Duration::hours(5),
+            boot: 100 + 5 * 3600,
+            id: "b".into(),
+        };
+        assert_eq!(remaining(&s.items[0], &later), 12);
+        let n = N(Mutex::new(0));
+        refresh(&mut s, &later, &n);
+        assert_eq!(s.items[0].status, Status::Paused);
+        assert_eq!(*n.0.lock().unwrap(), 0);
+    }
+    #[test]
+    fn alarms_complete_only_at_their_deadline() {
+        let c = C {
+            now: Utc::now(),
+            boot: 0,
+            id: "a".into(),
+        };
+        let mut s = State::default();
+        add_alarm(&mut s, c.now + Duration::seconds(10), "".into(), &c);
+        let n = N(Mutex::new(0));
+        refresh(&mut s, &c, &n);
+        assert_eq!(s.items[0].status, Status::Running);
+        let due = C {
+            now: c.now + Duration::seconds(10),
+            boot: 0,
+            id: "a".into(),
+        };
+        refresh(&mut s, &due, &n);
+        assert_eq!(s.items[0].status, Status::Completed);
+        assert_eq!(*n.0.lock().unwrap(), 1);
+    }
+    #[test]
+    fn tomorrow_and_dated_alarms() {
+        let n = Local
+            .with_ymd_and_hms(2026, 8, 21, 15, 0, 0)
+            .single()
+            .unwrap();
+        let t = parse_alarm("tomorrow 08:00", n).unwrap();
+        let expected = Local
+            .with_ymd_and_hms(2026, 8, 22, 8, 0, 0)
+            .single()
+            .unwrap();
+        assert_eq!(t, expected.with_timezone(&Utc));
+        assert!(parse_alarm("tomorrow 8am", n).is_err());
+        assert!(parse_alarm("2026-08-21 15:30", n).is_ok());
+        assert!(
+            parse_alarm("2026-08-21 15:00", n).is_err(),
+            "now is not future"
+        );
+    }
+    #[test]
+    fn ids_resolve_by_unique_prefix() {
+        let c = C {
+            now: Utc::now(),
+            boot: 0,
+            id: "a".into(),
+        };
+        let mut s = State::default();
+        let a = add_timer(&mut s, 10, "".into(), &c);
+        let b = add_timer(&mut s, 10, "".into(), &c);
+        assert_eq!(find_mut(&mut s, &a.id.to_string()).unwrap().id, a.id);
+        let (a_id, b_id) = (a.id.to_string(), b.id.to_string());
+        let common = a_id
+            .chars()
+            .zip(b_id.chars())
+            .take_while(|(x, y)| x == y)
+            .count();
+        assert_eq!(find_mut(&mut s, &b_id[..common + 1]).unwrap().id, b.id);
+        if common > 0 {
+            let err = find_mut(&mut s, &b_id[..common]).unwrap_err();
+            assert!(err.to_string().contains("ambiguous"), "{err}");
+        }
+        assert!(find_mut(&mut s, "not-an-id").is_err());
+    }
 }

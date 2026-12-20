@@ -132,9 +132,35 @@ updates. Once access is available, run the workflow for an existing release by
 supplying its version without the `v` prefix. No AUR credential is required for
 ordinary CI or GitHub Release builds.
 
-## End-to-end check
+## Tests
 
-`cargo build --locked && python3 e2e/cli_journey.py -v` drives the built `bide` binary
-through a timer's add, pause, resume and cancel lifecycle. Each step runs in a fresh
-process, with state isolated in a temporary `XDG_STATE_HOME`. Pull requests run it in
-the **E2E tests** job. bide is Linux-only, so on macOS run it in a Linux container.
+`cargo test` runs the unit tests in `src/lib.rs` and the end-to-end tests in
+`tests/`. The end-to-end tests run the built `bide` binary as separate processes,
+the way the systemd tick does. Each test gets its own temporary
+`XDG_STATE_HOME` and `XDG_CONFIG_HOME`. Its notification and sound commands are
+replaced with scripts that log each call, so no desktop notification or sound
+plays. The tests cover:
+
+- timer and alarm expiry, with exactly one notification
+- pause, resume, adjust, restart and cancel
+- invalid input
+- ID prefixes
+- concurrent writers
+- corrupt state
+- recovery after a reboot
+- the Waybar and Rofi output protocols
+
+`bash scripts/check-tests.sh` runs the same tests and also fails if any test is
+ignored or filtered out, if a test target is missing, or if fewer than
+`MIN_TESTS` tests ran. Raise `MIN_TESTS` in that script when you add tests.
+Pull requests run it in the **E2E tests** job.
+
+bide is Linux-only (`CLOCK_BOOTTIME`, `/proc`). On macOS, run the tests in a
+container:
+
+```sh
+docker run --rm -v "$PWD":/src -w /src -e CARGO_TARGET_DIR=/tmp/target rust:1 bash scripts/check-tests.sh
+```
+
+These tests do not run the real `notify-send`, sound playback, rofi, Waybar,
+systemd timers, or a real suspend or reboot.
