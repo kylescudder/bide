@@ -77,11 +77,30 @@ fn an_alarm_fires_at_its_wall_clock_time() {
 fn a_failed_notification_still_completes_once_without_retrying() {
     let sandbox = Sandbox::with_failing_notifier();
     let id = sandbox.add_timer("1s", "Laundry");
-    let item = sandbox.tick_until_status(&id, "completed", EXPIRY_LIMIT);
-    assert!(item["notified_at"].is_string(), "{item}");
+    std::thread::sleep(Duration::from_millis(1100));
+    let mut warnings = String::new();
+    let started = std::time::Instant::now();
+    // Read the file directly: `show` would refresh and deliver the warning itself.
+    while sandbox.read_state()["items"][0]["status"] != "completed" {
+        assert!(started.elapsed() < EXPIRY_LIMIT, "timer never completed");
+        let tick = sandbox.run(&["tick"]);
+        assert_eq!(tick.code, 0, "a failed delivery doesn't fail the tick");
+        warnings.push_str(&tick.stderr);
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert_eq!(
+        warnings.trim(),
+        format!(
+            "bide: warning: notification for {id} failed: notification or sound command failed"
+        ),
+        "the tick reports the failed delivery once"
+    );
+    assert!(sandbox.show(&id)["notified_at"].is_string());
     assert_eq!(sandbox.notifications(), ["Timer complete\tLaundry"]);
 
-    sandbox.ok(&["tick"]);
+    let again = sandbox.run(&["tick"]);
+    assert_eq!(again.code, 0);
+    assert_eq!(again.stderr, "", "no warning without a new delivery");
     assert_eq!(
         sandbox.show(&id)["status"],
         "completed",
@@ -141,8 +160,7 @@ fn a_timer_can_be_adjusted_and_restarted() {
     assert!((895..=900).contains(&remaining(&item)), "{item}");
     assert_eq!(item["duration_seconds"], 900);
 
-    // clap reads a bare "-2m" as an unknown flag today, so "--" is needed.
-    sandbox.ok(&["adjust", &id, "--", "-2m"]);
+    sandbox.ok(&["adjust", &id, "-2m"]);
     let item = sandbox.show(&id);
     assert!((775..=780).contains(&remaining(&item)), "{item}");
     assert_eq!(item["duration_seconds"], 780);
@@ -168,6 +186,61 @@ fn a_timer_can_be_adjusted_and_restarted() {
         ["Timer complete\tEggs", "Timer complete\tEggs"],
         "a restarted timer notifies again"
     );
+}
+
+#[test]
+fn subtracting_past_zero_completes_the_timer_and_notifies_once() {
+    let sandbox = Sandbox::new();
+    let running = sandbox.add_timer("10m", "Bread");
+    let paused = sandbox.add_timer("10m", "Rice");
+    sandbox.ok(&["pause", &paused]);
+
+    sandbox.ok(&["adjust", &running, "-1h"]);
+    sandbox.ok(&["adjust", &paused, "-10m"]);
+    for id in [&running, &paused] {
+        let item = sandbox.show(id);
+        assert_eq!(item["status"], "completed", "{item}");
+        assert!(item["notified_at"].is_string(), "{item}");
+    }
+    sandbox.ok(&["tick"]);
+    assert_eq!(
+        sandbox.notifications(),
+        ["Timer complete\tBread", "Timer complete\tRice"]
+    );
+}
+
+#[test]
+fn adding_time_to_a_completed_timer_runs_it_again() {
+    let sandbox = Sandbox::new();
+    let id = sandbox.add_timer("1s", "Snooze");
+    sandbox.tick_until_status(&id, "completed", EXPIRY_LIMIT);
+    let before = sandbox.state_bytes();
+    assert!(sandbox
+        .fails(&["adjust", &id, "-5m"])
+        .contains("a completed timer can only be extended"));
+    assert_eq!(sandbox.state_bytes(), before);
+
+    sandbox.ok(&["adjust", &id, "+5m"]);
+    let item = sandbox.show(&id);
+    assert_eq!(item["status"], "running", "{item}");
+    assert_eq!(item["remaining_seconds"], 300);
+    assert_eq!(item["duration_seconds"], 300);
+    assert!(item["completed_at"].is_null() && item["notified_at"].is_null());
+}
+
+#[test]
+fn an_empty_id_matches_nothing() {
+    let sandbox = Sandbox::new();
+    let id = sandbox.add_timer("1h", "Only");
+    let before = sandbox.state_bytes();
+    for args in [&["cancel", ""][..], &["pause", " "], &["show", ""]] {
+        assert!(
+            sandbox.fails(args).contains("must not be empty"),
+            "{args:?}"
+        );
+    }
+    assert_eq!(sandbox.state_bytes(), before);
+    assert_eq!(sandbox.show(&id)["status"], "running");
 }
 
 #[test]

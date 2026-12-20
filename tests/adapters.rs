@@ -285,3 +285,34 @@ fn rofi_creates_and_cancels_an_alarm() {
     );
     assert_eq!(sandbox.show(id)["status"], "cancelled");
 }
+
+#[test]
+fn rofi_restarts_a_completed_timer_as_new() {
+    let sandbox = Sandbox::new();
+    let id = sandbox.add_timer("1s", "Again");
+    sandbox.tick_until_status(&id, "completed", Duration::from_secs(8));
+    let restart = format!("action|{id}|restart");
+    rofi(
+        &sandbox,
+        None,
+        &[("ROFI_RETV", "1"), ("ROFI_INFO", &restart)],
+    );
+    let item = sandbox.show(&id);
+    assert_eq!(item["status"], "running", "{item}");
+    assert!(item["completed_at"].is_null(), "{item}");
+    assert!(item["notified_at"].is_null(), "{item}");
+}
+
+#[test]
+fn rofi_subtracting_past_zero_notifies() {
+    let sandbox = Sandbox::new();
+    let id = sandbox.add_timer("10m", "Soup");
+    let data = format!("adjust|{id}|-");
+    rofi(
+        &sandbox,
+        Some("1h"),
+        &[("ROFI_RETV", "2"), ("ROFI_DATA", &data)],
+    );
+    assert_eq!(sandbox.show(&id)["status"], "completed");
+    assert_eq!(sandbox.notifications(), ["Timer complete\tSoup"]);
+}

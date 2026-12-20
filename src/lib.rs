@@ -257,7 +257,21 @@ pub fn remaining(item: &Item, clock: &dyn Clock) -> i64 {
     }
 }
 
-pub fn refresh(state: &mut State, clock: &dyn Clock, notifier: &dyn Notifier) {
+/// A notification that could not be delivered. Expiry is still recorded and the
+/// delivery is not retried, so a broken notifier can never cause repeats.
+#[derive(Debug)]
+pub struct DeliveryFailure {
+    pub id: Uuid,
+    pub error: anyhow::Error,
+}
+
+/// Completes due items and notifies each once, returning failed deliveries.
+pub fn refresh(
+    state: &mut State,
+    clock: &dyn Clock,
+    notifier: &dyn Notifier,
+) -> Vec<DeliveryFailure> {
+    let mut failures = vec![];
     for item in &mut state.items {
         if item.status != Status::Running {
             continue;
@@ -270,11 +284,89 @@ pub fn refresh(state: &mut State, clock: &dyn Clock, notifier: &dyn Notifier) {
             item.status = Status::Completed;
             item.completed_at = Some(clock.now());
             if item.notified_at.is_none() {
-                let _ = notifier.notify(item);
+                if let Err(error) = notifier.notify(item) {
+                    failures.push(DeliveryFailure { id: item.id, error });
+                }
                 item.notified_at = Some(clock.now());
             }
         }
     }
+    failures
+}
+
+fn start_running(item: &mut Item, seconds: i64, clock: &dyn Clock) {
+    item.status = Status::Running;
+    item.remaining_seconds = Some(seconds);
+    item.deadline = Some(clock.now() + Duration::seconds(seconds));
+    item.started_boottime_seconds = Some(clock.boottime());
+    item.boot_id = Some(clock.boot_id());
+}
+
+pub fn pause_timer(item: &mut Item, clock: &dyn Clock) -> Result<()> {
+    if item.kind != Kind::Timer || item.status != Status::Running {
+        bail!("only a running timer can be paused")
+    }
+    item.remaining_seconds = Some(remaining(item, clock));
+    item.status = Status::Paused;
+    item.deadline = None;
+    Ok(())
+}
+
+pub fn resume_timer(item: &mut Item, clock: &dyn Clock) -> Result<()> {
+    if item.kind != Kind::Timer || item.status != Status::Paused {
+        bail!("only a paused timer can be resumed")
+    }
+    start_running(item, item.remaining_seconds.unwrap_or(0), clock);
+    Ok(())
+}
+
+pub fn toggle_timer(item: &mut Item, clock: &dyn Clock) -> Result<()> {
+    match item.status {
+        Status::Running => pause_timer(item, clock),
+        Status::Paused => resume_timer(item, clock),
+        _ => bail!("only a running or paused timer can be paused or resumed"),
+    }
+}
+
+pub fn restart_timer(item: &mut Item, clock: &dyn Clock) -> Result<()> {
+    if item.kind != Kind::Timer {
+        bail!("only timers can be restarted")
+    }
+    start_running(item, item.duration_seconds.unwrap_or(0), clock);
+    item.completed_at = None;
+    item.notified_at = None;
+    Ok(())
+}
+
+/// Adds or subtracts time. Subtracting past zero makes the timer due now, so
+/// the next `refresh` completes it and notifies once. Adding time to a
+/// completed timer starts it again for that long.
+pub fn adjust_timer(item: &mut Item, delta: i64, clock: &dyn Clock) -> Result<()> {
+    if item.kind != Kind::Timer || item.status == Status::Cancelled {
+        bail!("only an active or completed timer can be adjusted")
+    }
+    if item.status == Status::Completed {
+        if delta <= 0 {
+            bail!("a completed timer can only be extended")
+        }
+        item.duration_seconds = Some(delta);
+        item.completed_at = None;
+        item.notified_at = None;
+        start_running(item, delta, clock);
+        return Ok(());
+    }
+    let next = remaining(item, clock) + delta;
+    if next <= 0 {
+        start_running(item, 0, clock);
+        return Ok(());
+    }
+    item.duration_seconds = Some((item.duration_seconds.unwrap_or(0) + delta).max(1));
+    if item.status == Status::Running {
+        start_running(item, next, clock);
+    } else {
+        item.remaining_seconds = Some(next);
+    }
+    Ok(())
 }
 
 pub fn add_timer(state: &mut State, seconds: i64, label: String, clock: &dyn Clock) -> Item {
@@ -321,6 +413,9 @@ pub fn add_alarm(
     item
 }
 pub fn find_mut<'a>(state: &'a mut State, id: &str) -> Result<&'a mut Item> {
+    if id.trim().is_empty() {
+        bail!("item ID must not be empty")
+    }
     let exact = Uuid::parse_str(id).ok();
     let mut found = state
         .items
@@ -458,7 +553,10 @@ mod tests {
         let mut item = add_timer(&mut s, 10, "Tea".into(), &c);
         item.remaining_seconds = Some(0);
         s.items[0] = item;
-        refresh(&mut s, &c, &F);
+        let failures = refresh(&mut s, &c, &F);
+        assert_eq!(failures.len(), 1);
+        assert_eq!(failures[0].id, s.items[0].id);
+        assert!(refresh(&mut s, &c, &F).is_empty(), "no retry");
         assert!(s.items[0].notified_at.is_some());
         assert_eq!(s.items[0].status, Status::Completed);
     }
@@ -599,5 +697,76 @@ mod tests {
             assert!(err.to_string().contains("ambiguous"), "{err}");
         }
         assert!(find_mut(&mut s, "not-an-id").is_err());
+        let err = find_mut(&mut s, " ").unwrap_err();
+        assert!(err.to_string().contains("must not be empty"), "{err}");
+    }
+    fn clock(boot: i64) -> C {
+        C {
+            now: Utc::now(),
+            boot,
+            id: "a".into(),
+        }
+    }
+    #[test]
+    fn subtracting_past_zero_completes_and_notifies_once() {
+        let c = clock(100);
+        let n = N(Mutex::new(0));
+        let mut s = State::default();
+        add_timer(&mut s, 60, "".into(), &c);
+        add_timer(&mut s, 60, "".into(), &c);
+        pause_timer(&mut s.items[1], &c).unwrap();
+        adjust_timer(&mut s.items[0], -120, &c).unwrap();
+        adjust_timer(&mut s.items[1], -60, &c).unwrap();
+        refresh(&mut s, &c, &n);
+        refresh(&mut s, &c, &n);
+        assert!(s.items.iter().all(|i| i.status == Status::Completed));
+        assert!(s.items.iter().all(|i| i.notified_at.is_some()));
+        assert_eq!(*n.0.lock().unwrap(), 2);
+    }
+    #[test]
+    fn a_completed_timer_can_only_be_extended() {
+        let c = clock(100);
+        let n = N(Mutex::new(0));
+        let mut s = State::default();
+        add_timer(&mut s, 10, "".into(), &c);
+        s.items[0].remaining_seconds = Some(0);
+        refresh(&mut s, &c, &n);
+        let err = adjust_timer(&mut s.items[0], -5, &c).unwrap_err();
+        assert!(err.to_string().contains("only be extended"), "{err}");
+        adjust_timer(&mut s.items[0], 300, &c).unwrap();
+        let item = &s.items[0];
+        assert_eq!(item.status, Status::Running);
+        assert_eq!(remaining(item, &c), 300);
+        assert_eq!(item.duration_seconds, Some(300));
+        assert!(item.completed_at.is_none() && item.notified_at.is_none());
+    }
+    #[test]
+    fn adjusting_a_paused_timer_keeps_it_paused() {
+        let c = clock(100);
+        let mut s = State::default();
+        add_timer(&mut s, 60, "".into(), &c);
+        pause_timer(&mut s.items[0], &c).unwrap();
+        adjust_timer(&mut s.items[0], 30, &c).unwrap();
+        assert_eq!(s.items[0].status, Status::Paused);
+        assert!(s.items[0].deadline.is_none());
+        assert_eq!(remaining(&s.items[0], &clock(5_000)), 90);
+    }
+    #[test]
+    fn restart_clears_completion() {
+        let c = clock(100);
+        let n = N(Mutex::new(0));
+        let mut s = State::default();
+        add_timer(&mut s, 10, "".into(), &c);
+        s.items[0].remaining_seconds = Some(0);
+        refresh(&mut s, &c, &n);
+        restart_timer(&mut s.items[0], &c).unwrap();
+        let item = &s.items[0];
+        assert_eq!(item.status, Status::Running);
+        assert_eq!(remaining(item, &c), 10);
+        assert!(item.completed_at.is_none() && item.notified_at.is_none());
+        let mut alarm = State::default();
+        add_alarm(&mut alarm, c.now + Duration::hours(1), "".into(), &c);
+        assert!(restart_timer(&mut alarm.items[0], &c).is_err());
+        assert!(toggle_timer(&mut alarm.items[0], &c).is_err());
     }
 }

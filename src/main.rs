@@ -1,6 +1,6 @@
 use anyhow::{bail, Result};
 use bide::*;
-use chrono::{Duration, Local};
+use chrono::Local;
 use clap::{Parser, Subcommand};
 use serde_json::json;
 use std::{env, thread, time::Duration as StdDuration};
@@ -38,6 +38,8 @@ enum Cmd {
     },
     Adjust {
         id: String,
+        /// Time to add or subtract, such as +5m or -30s.
+        #[arg(allow_hyphen_values = true)]
         amount: String,
     },
     Cancel {
@@ -111,7 +113,7 @@ fn run() -> Result<()> {
             println!("{}", i.id)
         }
         Cmd::List { json } => store.transaction(|s| {
-            refresh(s, &clock, &notifier);
+            refresh_and_warn(s, &clock, &notifier);
             if json {
                 println!(
                     "{}",
@@ -133,7 +135,7 @@ fn run() -> Result<()> {
             Ok(())
         })?,
         Cmd::Show { id, json } => store.transaction(|s| {
-            refresh(s, &clock, &notifier);
+            refresh_and_warn(s, &clock, &notifier);
             let i = find_mut(s, &id)?;
             if json {
                 println!("{}", serde_json::to_string_pretty(i)?)
@@ -143,28 +145,10 @@ fn run() -> Result<()> {
             Ok(())
         })?,
         Cmd::Pause { id } => store.transaction(|s| {
-            refresh(s, &clock, &notifier);
-            let i = find_mut(s, &id)?;
-            if i.kind != Kind::Timer || i.status != Status::Running {
-                bail!("only a running timer can be paused")
-            }
-            i.remaining_seconds = Some(remaining(i, &clock));
-            i.status = Status::Paused;
-            i.deadline = None;
-            Ok(())
+            refresh_and_warn(s, &clock, &notifier);
+            pause_timer(find_mut(s, &id)?, &clock)
         })?,
-        Cmd::Resume { id } => store.transaction(|s| {
-            let i = find_mut(s, &id)?;
-            if i.kind != Kind::Timer || i.status != Status::Paused {
-                bail!("only a paused timer can be resumed")
-            }
-            let r = i.remaining_seconds.unwrap_or(0);
-            i.status = Status::Running;
-            i.deadline = Some(clock.now() + Duration::seconds(r));
-            i.started_boottime_seconds = Some(clock.boottime());
-            i.boot_id = Some(clock.boot_id());
-            Ok(())
-        })?,
+        Cmd::Resume { id } => store.transaction(|s| resume_timer(find_mut(s, &id)?, &clock))?,
         Cmd::Adjust { id, amount } => {
             let (sign, raw) = if let Some(x) = amount.strip_prefix('+') {
                 (1, x)
@@ -175,24 +159,9 @@ fn run() -> Result<()> {
             };
             let delta = parse_duration(raw)? * sign;
             store.transaction(|s| {
-                refresh(s, &clock, &notifier);
-                let i = find_mut(s, &id)?;
-                if i.kind != Kind::Timer || matches!(i.status, Status::Cancelled) {
-                    bail!("only an active or completed timer can be adjusted")
-                }
-                let r = remaining(i, &clock) + delta;
-                if r <= 0 {
-                    i.status = Status::Completed;
-                    i.completed_at = Some(clock.now())
-                } else {
-                    i.remaining_seconds = Some(r);
-                    i.duration_seconds = Some((i.duration_seconds.unwrap_or(0) + delta).max(1));
-                    if i.status == Status::Running {
-                        i.deadline = Some(clock.now() + Duration::seconds(r));
-                        i.started_boottime_seconds = Some(clock.boottime());
-                        i.boot_id = Some(clock.boot_id())
-                    }
-                }
+                refresh_and_warn(s, &clock, &notifier);
+                adjust_timer(find_mut(s, &id)?, delta, &clock)?;
+                refresh_and_warn(s, &clock, &notifier);
                 Ok(())
             })?
         }
@@ -201,30 +170,16 @@ fn run() -> Result<()> {
             i.status = Status::Cancelled;
             Ok(())
         })?,
-        Cmd::Restart { id } => store.transaction(|s| {
-            let i = find_mut(s, &id)?;
-            if i.kind != Kind::Timer {
-                bail!("only timers can be restarted")
-            }
-            let d = i.duration_seconds.unwrap_or(0);
-            i.status = Status::Running;
-            i.remaining_seconds = Some(d);
-            i.deadline = Some(clock.now() + Duration::seconds(d));
-            i.started_boottime_seconds = Some(clock.boottime());
-            i.boot_id = Some(clock.boot_id());
-            i.completed_at = None;
-            i.notified_at = None;
-            Ok(())
-        })?,
+        Cmd::Restart { id } => store.transaction(|s| restart_timer(find_mut(s, &id)?, &clock))?,
         Cmd::Waybar { action: None } => store.transaction(|s| {
-            refresh(s, &clock, &notifier);
+            refresh_and_warn(s, &clock, &notifier);
             println!("{}", waybar(s, &clock));
             Ok(())
         })?,
         Cmd::Waybar {
             action: Some(WaybarAction::Toggle),
         } => store.transaction(|s| {
-            refresh(s, &clock, &notifier);
+            refresh_and_warn(s, &clock, &notifier);
             let item = s
                 .items
                 .iter_mut()
@@ -233,18 +188,7 @@ fn run() -> Result<()> {
                 })
                 .min_by_key(|i| (i.status == Status::Paused, remaining(i, &clock)))
                 .ok_or_else(|| anyhow::anyhow!("no active countdown timer"))?;
-            if item.status == Status::Running {
-                item.remaining_seconds = Some(remaining(item, &clock));
-                item.status = Status::Paused;
-                item.deadline = None;
-            } else {
-                let r = item.remaining_seconds.unwrap_or(0);
-                item.status = Status::Running;
-                item.deadline = Some(clock.now() + Duration::seconds(r));
-                item.started_boottime_seconds = Some(clock.boottime());
-                item.boot_id = Some(clock.boot_id());
-            }
-            Ok(())
+            toggle_timer(item, &clock)
         })?,
         Cmd::Rofi { input } => {
             store.transaction(|s| rofi(s, &clock, &notifier, input.unwrap_or_default()))?
@@ -255,7 +199,7 @@ fn run() -> Result<()> {
             }
             loop {
                 store.transaction(|s| {
-                    refresh(s, &clock, &notifier);
+                    refresh_and_warn(s, &clock, &notifier);
                     println!("{}", waybar(s, &clock));
                     Ok(())
                 })?;
@@ -263,11 +207,22 @@ fn run() -> Result<()> {
             }
         }
         Cmd::Tick => store.transaction(|s| {
-            refresh(s, &clock, &notifier);
+            refresh_and_warn(s, &clock, &notifier);
             Ok(())
         })?,
     }
     Ok(())
+}
+
+/// Refreshes due items and reports any failed notification on stderr. The
+/// command still succeeds: expiry is recorded and delivery is not retried.
+fn refresh_and_warn(state: &mut State, clock: &dyn Clock, notifier: &dyn Notifier) {
+    for failure in refresh(state, clock, notifier) {
+        eprintln!(
+            "bide: warning: notification for {} failed: {:#}",
+            failure.id, failure.error
+        );
+    }
 }
 
 fn rofi(
@@ -276,7 +231,7 @@ fn rofi(
     notifier: &dyn Notifier,
     input: String,
 ) -> Result<()> {
-    refresh(state, clock, notifier);
+    refresh_and_warn(state, clock, notifier);
     let retv = env::var("ROFI_RETV").unwrap_or_else(|_| "0".into());
     let info = env::var("ROFI_INFO").unwrap_or_default();
     let data = env::var("ROFI_DATA").unwrap_or_default();
@@ -325,20 +280,8 @@ fn rofi(
     if retv == "2" && data.starts_with("adjust|") {
         let parts: Vec<_> = data.split('|').collect();
         let delta = parse_duration(&input)? * if parts[2] == "-" { -1 } else { 1 };
-        let item = find_mut(state, parts[1])?;
-        let next = remaining(item, clock) + delta;
-        if next <= 0 {
-            item.status = Status::Completed;
-            item.completed_at = Some(clock.now());
-        } else {
-            item.remaining_seconds = Some(next);
-            item.duration_seconds = Some((item.duration_seconds.unwrap_or(0) + delta).max(1));
-            if item.status == Status::Running {
-                item.deadline = Some(clock.now() + Duration::seconds(next));
-                item.started_boottime_seconds = Some(clock.boottime());
-                item.boot_id = Some(clock.boot_id());
-            }
-        }
+        adjust_timer(find_mut(state, parts[1])?, delta, clock)?;
+        refresh_and_warn(state, clock, notifier);
     } else if retv == "2" {
         if let Some(duration) = data.strip_prefix("timer_label|") {
             let seconds = parse_duration(duration)?;
@@ -401,27 +344,8 @@ fn rofi(
                 let action = parts[2];
                 let item = find_mut(state, id)?;
                 match action {
-                    "toggle" if item.status == Status::Running => {
-                        item.remaining_seconds = Some(remaining(item, clock));
-                        item.status = Status::Paused;
-                        item.deadline = None
-                    }
-                    "toggle" if item.status == Status::Paused => {
-                        let r = item.remaining_seconds.unwrap_or(0);
-                        item.status = Status::Running;
-                        item.deadline = Some(clock.now() + Duration::seconds(r));
-                        item.started_boottime_seconds = Some(clock.boottime());
-                        item.boot_id = Some(clock.boot_id())
-                    }
-                    "restart" => {
-                        let d = item.duration_seconds.unwrap_or(0);
-                        item.status = Status::Running;
-                        item.remaining_seconds = Some(d);
-                        item.deadline = Some(clock.now() + Duration::seconds(d));
-                        item.started_boottime_seconds = Some(clock.boottime());
-                        item.boot_id = Some(clock.boot_id());
-                        item.notified_at = None
-                    }
+                    "toggle" => toggle_timer(item, clock)?,
+                    "restart" => restart_timer(item, clock)?,
                     "cancel" => item.status = Status::Cancelled,
                     "add" | "subtract" => {
                         let sign = if action == "add" { "+" } else { "-" };

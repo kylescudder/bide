@@ -6,7 +6,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-MIN_TESTS="${MIN_TESTS:-31}"
+MIN_TESTS="${MIN_TESTS:-40}"
 REQUIRED_TARGETS=("src/lib.rs" "src/main.rs" "tests/cli.rs" "tests/adapters.rs")
 output="${TEST_OUTPUT:-target/test-output.txt}"
 mkdir -p "$(dirname "$output")"
