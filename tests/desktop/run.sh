@@ -197,8 +197,12 @@ systemd_timer() {
   install -Dm644 "$HERE/../../systemd/bide.service" "$units/bide.service"
   install -Dm644 "$HERE/../../systemd/bide.timer" "$units/bide.timer"
   mkdir -p "$HOME/.config/bide"
-  printf '{"notify_command": "printf %%s\\\\t%%s\\\\n \\"$1\\" \\"$2\\" >> %s", "sound_command": "true"}\n' \
-    "$log" >"$HOME/.config/bide/config.json"
+  python3 - "$log" "$HOME/.config/bide/config.json" <<'EOF2'
+import json, shlex, sys
+log, path = sys.argv[1:]
+command = "printf '%s\\t%s\\n' \"$1\" \"$2\" >> " + shlex.quote(log)
+json.dump({"notify_command": command, "sound_command": "true"}, open(path, "w"))
+EOF2
   trap 'systemctl --user disable --now bide.timer >/dev/null 2>&1 || true' RETURN
 
   systemd-analyze --user verify "$units/bide.service" "$units/bide.timer" \
