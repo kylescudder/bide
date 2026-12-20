@@ -17,7 +17,7 @@ if grep -rnE '#\[ignore|todo!\(|unimplemented!\(|#\[should_panic\]' src tests; t
   exit 1
 fi
 
-cargo test --locked --all-targets "$@" 2>&1 | tee "$output"
+cargo test --locked --all-targets --color never "$@" 2>&1 | tee "$output"
 
 for target in "${REQUIRED_TARGETS[@]}"; do
   if ! grep -q "Running .*${target}" "$output"; then
