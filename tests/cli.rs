@@ -26,7 +26,9 @@ fn a_fresh_install_lists_nothing() {
 #[test]
 fn a_timer_expires_and_notifies_exactly_once() {
     let sandbox = Sandbox::new();
-    let id = sandbox.add_timer("1s", "Tea");
+    // The boot clock has whole-second resolution, so a 1s timer can already be
+    // due by the next command. 2s guarantees it is still running here.
+    let id = sandbox.add_timer("2s", "Tea");
     assert_eq!(sandbox.show(&id)["status"], "running");
     assert!(sandbox.notifications().is_empty());
 
@@ -148,14 +150,15 @@ fn a_timer_can_be_adjusted_and_restarted() {
         .fails(&["adjust", &id, "5m"])
         .contains("must start with + or -"));
 
-    let short = sandbox.add_timer("1s", "Eggs");
+    // 2s, not 1s: the restarted timer must still be running when shown.
+    let short = sandbox.add_timer("2s", "Eggs");
     sandbox.tick_until_status(&short, "completed", EXPIRY_LIMIT);
     assert_eq!(sandbox.notifications().len(), 1);
 
     sandbox.ok(&["restart", &short]);
     let restarted = sandbox.show(&short);
     assert_eq!(restarted["status"], "running");
-    assert_eq!(restarted["remaining_seconds"], 1);
+    assert_eq!(restarted["remaining_seconds"], 2);
     assert!(restarted["completed_at"].is_null(), "{restarted}");
     assert!(restarted["notified_at"].is_null(), "{restarted}");
 
