@@ -47,6 +47,7 @@ bide show ID --json
 bide pause ID
 bide resume ID
 bide adjust ID +5m
+bide adjust ID -30s
 bide cancel ID
 bide restart ID
 bide waybar
@@ -57,6 +58,11 @@ Durations accept combinations of `h`, `m`, and `s`. Alarms accept `HH:MM`,
 `tomorrow HH:MM`, and `YYYY-MM-DD HH:MM` in the current local timezone. A bare
 time already passed today means tomorrow. Explicit past dates and ambiguous or
 nonexistent local DST times are rejected.
+
+`adjust` adds or subtracts time from a running or paused timer. Subtracting
+past zero completes the timer straight away and sends its notification.
+Adding time to a completed timer starts it again for that long; subtracting
+from a completed timer is rejected.
 
 Commands print actionable errors to stderr and return 2 for invalid input or a
 failed operation. IDs are UUIDv4 values and may be addressed by an unambiguous
@@ -84,9 +90,11 @@ Configuration may be written to `$XDG_CONFIG_HOME/bide/config.json`:
 }
 ```
 
-Notification command arguments are title (`$1`) and label/body (`$2`). Delivery
-failure is reported by the tick but never rolls back expiry or causes duplicate
-delivery.
+Notification command arguments are title (`$1`) and label/body (`$2`). If either
+command fails, the command that processed the expiry (usually `tick`) prints
+`bide: warning: notification for ID failed: …` to stderr and still exits 0, so
+the systemd unit doesn't enter a failed state. The expiry is kept and the
+delivery is not retried, so a broken notifier never causes duplicates.
 
 ## Waybar contract
 
