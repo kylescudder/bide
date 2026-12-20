@@ -419,3 +419,55 @@ fn timers_from_a_previous_boot_use_their_wall_clock_deadline() {
         "remaining time must come from the deadline, not the old boot clock: {text}"
     );
 }
+
+#[test]
+fn a_rejected_command_keeps_the_expiry_it_processed() {
+    // Each command first processes a timer that is due but still recorded as
+    // running (notifying once), then rejects its own input. The expiry must be
+    // saved anyway, or the next tick would send the notification again.
+    type Case<'a> = (&'a [&'a str], &'a [(&'a str, &'a str)], &'a str);
+    let cases: [Case; 3] = [
+        (
+            &["pause", "{id}"],
+            &[],
+            "only a running timer can be paused",
+        ),
+        (&["adjust", "{id}", "-30s"], &[], "only be extended"),
+        (
+            &["rofi", "5x"],
+            &[("ROFI_RETV", "2"), ("ROFI_DATA", "adjust|{id}|-")],
+            "invalid duration unit",
+        ),
+    ];
+    let sandboxes: Vec<(Sandbox, String)> = cases
+        .iter()
+        .map(|_| {
+            let sandbox = Sandbox::new();
+            let id = sandbox.add_timer("1s", "Due");
+            (sandbox, id)
+        })
+        .collect();
+    std::thread::sleep(Duration::from_millis(2100));
+
+    for ((args, env, expected), (sandbox, id)) in cases.iter().zip(&sandboxes) {
+        assert_eq!(sandbox.read_state()["items"][0]["status"], "running");
+        let args: Vec<String> = args.iter().map(|a| a.replace("{id}", id)).collect();
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let env: Vec<(String, String)> = env
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.replace("{id}", id)))
+            .collect();
+        let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        let out = sandbox.run_env(&args, &env);
+        assert_eq!(out.code, 2, "{args:?} should be rejected: {}", out.stdout);
+        assert!(out.stderr.contains(expected), "{args:?}: {}", out.stderr);
+
+        assert_eq!(
+            sandbox.read_state()["items"][0]["status"],
+            "completed",
+            "{args:?}"
+        );
+        sandbox.ok(&["tick"]);
+        assert_eq!(sandbox.notifications(), ["Timer complete\tDue"], "{args:?}");
+    }
+}

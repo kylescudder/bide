@@ -112,8 +112,7 @@ fn run() -> Result<()> {
             let i = store.transaction(|s| Ok(add_alarm(s, d, label, &clock)))?;
             println!("{}", i.id)
         }
-        Cmd::List { json } => store.transaction(|s| {
-            refresh_and_warn(s, &clock, &notifier);
+        Cmd::List { json } => with_refresh(&store, &clock, &notifier, |s| {
             if json {
                 println!(
                     "{}",
@@ -134,8 +133,7 @@ fn run() -> Result<()> {
             }
             Ok(())
         })?,
-        Cmd::Show { id, json } => store.transaction(|s| {
-            refresh_and_warn(s, &clock, &notifier);
+        Cmd::Show { id, json } => with_refresh(&store, &clock, &notifier, |s| {
             let i = find_mut(s, &id)?;
             if json {
                 println!("{}", serde_json::to_string_pretty(i)?)
@@ -144,8 +142,7 @@ fn run() -> Result<()> {
             }
             Ok(())
         })?,
-        Cmd::Pause { id } => store.transaction(|s| {
-            refresh_and_warn(s, &clock, &notifier);
+        Cmd::Pause { id } => with_refresh(&store, &clock, &notifier, |s| {
             pause_timer(find_mut(s, &id)?, &clock)
         })?,
         Cmd::Resume { id } => store.transaction(|s| resume_timer(find_mut(s, &id)?, &clock))?,
@@ -158,8 +155,7 @@ fn run() -> Result<()> {
                 bail!("adjustment must start with + or -")
             };
             let delta = parse_duration(raw)? * sign;
-            store.transaction(|s| {
-                refresh_and_warn(s, &clock, &notifier);
+            with_refresh(&store, &clock, &notifier, |s| {
                 adjust_timer(find_mut(s, &id)?, delta, &clock)?;
                 refresh_and_warn(s, &clock, &notifier);
                 Ok(())
@@ -171,15 +167,13 @@ fn run() -> Result<()> {
             Ok(())
         })?,
         Cmd::Restart { id } => store.transaction(|s| restart_timer(find_mut(s, &id)?, &clock))?,
-        Cmd::Waybar { action: None } => store.transaction(|s| {
-            refresh_and_warn(s, &clock, &notifier);
+        Cmd::Waybar { action: None } => with_refresh(&store, &clock, &notifier, |s| {
             println!("{}", waybar(s, &clock));
             Ok(())
         })?,
         Cmd::Waybar {
             action: Some(WaybarAction::Toggle),
-        } => store.transaction(|s| {
-            refresh_and_warn(s, &clock, &notifier);
+        } => with_refresh(&store, &clock, &notifier, |s| {
             let item = s
                 .items
                 .iter_mut()
@@ -190,28 +184,40 @@ fn run() -> Result<()> {
                 .ok_or_else(|| anyhow::anyhow!("no active countdown timer"))?;
             toggle_timer(item, &clock)
         })?,
-        Cmd::Rofi { input } => {
-            store.transaction(|s| rofi(s, &clock, &notifier, input.unwrap_or_default()))?
-        }
+        Cmd::Rofi { input } => with_refresh(&store, &clock, &notifier, |s| {
+            rofi(s, &clock, &notifier, input.unwrap_or_default())
+        })?,
         Cmd::Watch { waybar: enabled } => {
             if !enabled {
                 bail!("watch currently requires --waybar")
             }
             loop {
-                store.transaction(|s| {
-                    refresh_and_warn(s, &clock, &notifier);
+                with_refresh(&store, &clock, &notifier, |s| {
                     println!("{}", waybar(s, &clock));
                     Ok(())
                 })?;
                 thread::sleep(StdDuration::from_secs(1))
             }
         }
-        Cmd::Tick => store.transaction(|s| {
-            refresh_and_warn(s, &clock, &notifier);
-            Ok(())
-        })?,
+        Cmd::Tick => with_refresh(&store, &clock, &notifier, |_| Ok(()))?,
     }
     Ok(())
+}
+
+/// Processes due items, then runs `action`. The refreshed expiry and
+/// notification records are saved even when `action` fails, so a rejected
+/// command can never roll back a notification that was already sent and cause
+/// it to be sent again. `action` must validate its input before changing state.
+fn with_refresh<T>(
+    store: &Store,
+    clock: &dyn Clock,
+    notifier: &dyn Notifier,
+    action: impl FnOnce(&mut State) -> Result<T>,
+) -> Result<T> {
+    store.transaction(|s| {
+        refresh_and_warn(s, clock, notifier);
+        Ok(action(s))
+    })?
 }
 
 /// Refreshes due items and reports any failed notification on stderr. The
@@ -231,7 +237,6 @@ fn rofi(
     notifier: &dyn Notifier,
     input: String,
 ) -> Result<()> {
-    refresh_and_warn(state, clock, notifier);
     let retv = env::var("ROFI_RETV").unwrap_or_else(|_| "0".into());
     let info = env::var("ROFI_INFO").unwrap_or_default();
     let data = env::var("ROFI_DATA").unwrap_or_default();

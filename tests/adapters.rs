@@ -289,7 +289,7 @@ fn rofi_creates_and_cancels_an_alarm() {
 #[test]
 fn rofi_restarts_a_completed_timer_as_new() {
     let sandbox = Sandbox::new();
-    let id = sandbox.add_timer("1s", "Again");
+    let id = sandbox.add_timer("2s", "Again");
     sandbox.tick_until_status(&id, "completed", Duration::from_secs(8));
     let restart = format!("action|{id}|restart");
     rofi(
