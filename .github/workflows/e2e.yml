@@ -1,11 +1,11 @@
-name: End-to-end
+name: E2E
 on:
   pull_request:
 permissions:
   contents: read
 jobs:
   e2e:
-    name: E2E tests
+    name: E2E
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -23,7 +23,7 @@ jobs:
           path: target/test-output.txt
           if-no-files-found: ignore
   desktop:
-    name: Desktop integration
+    name: E2E (desktop)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
