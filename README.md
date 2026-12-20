@@ -133,7 +133,7 @@ plays. The tests cover:
 `bash scripts/check-tests.sh` runs the same tests and also fails if any test is
 ignored or filtered out, if a test target is missing, or if fewer than
 `MIN_TESTS` tests ran. Raise `MIN_TESTS` in that script when you add tests.
-Pull requests run it in the **E2E tests** job.
+Pull requests run it in the **E2E** job.
 
 bide is Linux-only (`CLOCK_BOOTTIME`, `/proc`). On macOS, run the tests in a
 container:
@@ -145,7 +145,7 @@ docker run --rm -v "$PWD":/src -w /src -e CARGO_TARGET_DIR=/tmp/target rust:1 ba
 ### Desktop integration
 
 `tests/desktop/run.sh target/debug/bide` runs bide against a real Linux
-session, and the **Desktop integration** CI job runs it on every pull request:
+session, and the **E2E (desktop)** CI job runs it on every pull request:
 
 - **Notifications:** with no config, bide's built-in `notify-send` delivers
   over D-Bus to a small stand-in notification daemon
